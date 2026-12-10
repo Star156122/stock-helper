@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import json
+import re
 import logging
 import os
 import time
@@ -32,9 +33,10 @@ SYSTEM_PROMPT = """你是「台股盤後資訊整理助手」，負責把使用�
 3. 漲跌方向只看 pct 欄位的正負號：pct > 0 是上漲、pct < 0 是下跌、pct = 0 是平盤。
 4. 數字直接引用 JSON 的值，不要自己計算：漲跌幅保留兩位小數並加上 % 符號，價格保留兩位小數並加千分位（例如 2,110.00），成交量直接使用 volume_lots 欄位，單位是「張」，加千分位（例如 25,143 張）。
 5. 每一檔股票都要提到，一檔不能漏。
+6. 有 ex_dividend 欄位的股票代表今天除息：pct 已經是跟除息參考價比較的結果，該檔那一行要加註「今日除息 X 元」，不可以把配息說成下跌。
 
 輸出格式：
-- 第一行：一句話總覽今天關注清單的整體表現（例如幾檔上漲、幾檔下跌、漲跌幅最大的是哪一檔）。
+- 第一行：一句話總覽今天關注清單的整體表現。上漲、下跌、平盤的檔數與漲跌幅最大的股票，一律直接使用 overview 欄位，不要自己數，寫法例如「2 檔上漲、3 檔下跌」。
 - 接著每檔一行，格式：「• 代號 名稱：收盤 X，▲/▼ 漲跌幅，一句簡短描述」。
 - 若 alerts 不是空的，最後加一行「⚠ 今日觸發：」並列出觸發的提醒。
 - 全文 300 字以內，不要使用 Markdown 標題，不要加免責聲明（系統會自動附上）。"""
@@ -54,14 +56,29 @@ class SummaryResult:
     note: str = ""           # 若退回固定格式，記錄原因
 
 
+def count_moves(stats: list[DailyStat]) -> tuple[int, int, int]:
+    ups = sum(s.pct > 0 for s in stats)
+    downs = sum(s.pct < 0 for s in stats)
+    return ups, downs, len(stats) - ups - downs
+
+
 def build_payload(stats: list[DailyStat], alerts: list[Alert]) -> dict:
+    ups, downs, flats = count_moves(stats)
+    top = max(stats, key=lambda s: abs(s.pct)) if stats else None
     return {
         "date": max((s.date for s in stats), default=""),
+        # 實測發現模型會數錯幾檔漲跌，所以由程式先算好，模型只負責改寫成白話
+        "overview": {
+            "up_count": ups, "down_count": downs, "flat_count": flats,
+            "biggest_mover": f"{top.code} {top.name}" if top else None,
+            "biggest_mover_pct": top.pct if top else None,
+        },
         "stocks": [
             {
                 "code": s.code, "name": s.name, "close": s.close, "prev_close": s.prev_close,
                 "change": s.change, "pct": s.pct, "volume_lots": round(s.volume / 1000),
                 "volume_ratio_vs_avg": s.volume_ratio,
+                **({"ex_dividend": s.dividend} if s.dividend else {}),
             }
             for s in stats
         ],
@@ -73,15 +90,14 @@ def template_summary(stats: list[DailyStat], alerts: list[Alert]) -> str:
     """不依賴模型的固定格式摘要，也是模型失敗時的備案。"""
     if not stats:
         return "今天沒有可用的股價資料。"
-    ups = sum(s.pct > 0 for s in stats)
-    downs = sum(s.pct < 0 for s in stats)
-    flats = len(stats) - ups - downs
+    ups, downs, flats = count_moves(stats)
     top = max(stats, key=lambda s: abs(s.pct))
     lines = [f"關注 {len(stats)} 檔：{ups} 檔上漲、{downs} 檔下跌、{flats} 檔平盤；"
              f"波動最大的是 {top.code} {top.name}（{fmt_pct(top.pct)}）。"]
     for s in stats:
         lines.append(f"• {s.code} {s.name}：收盤 {fmt_price(s.close)}，{fmt_pct(s.pct)}，"
-                     f"成交 {s.volume / 1000:,.0f} 張")
+                     f"成交 {s.volume / 1000:,.0f} 張"
+                     + (f"（今日除息 {s.dividend:g} 元）" if s.dividend else ""))
     if alerts:
         lines.append("⚠ 今日觸發：" + "；".join(f"{a.code} {a.title}" for a in alerts))
     return "\n".join(lines)
@@ -98,6 +114,11 @@ def check_output(text: str, stats: list[DailyStat]) -> list[str]:
     missing = [s.code for s in stats if s.code not in text]
     if missing:
         problems.append(f"漏掉股票：{'、'.join(missing)}")
+    ups, downs, flats = count_moves(stats)
+    for label, real in (("上漲", ups), ("下跌", downs), ("平盤", flats)):
+        said = re.findall(rf"(\d+)\s*檔\s*{label}", text)
+        if said and int(said[0]) != real:
+            problems.append(f"{label}檔數寫錯：寫 {said[0]} 檔，實際 {real} 檔")
     if len(text) > 1500:
         problems.append(f"內容過長（{len(text)} 字）")
     return problems

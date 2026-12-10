@@ -19,6 +19,7 @@ CREATE TABLE IF NOT EXISTS prices (
     low     REAL,
     close   REAL NOT NULL,
     volume  INTEGER,
+    dividend REAL DEFAULT 0,
     source  TEXT,
     updated_at TEXT,
     PRIMARY KEY (code, date)
@@ -41,6 +42,14 @@ class Storage:
             self.path.parent.mkdir(parents=True, exist_ok=True)
         self.conn = sqlite3.connect(str(path))
         self.conn.executescript(SCHEMA)
+        self._migrate()
+
+    def _migrate(self) -> None:
+        """舊版資料庫沒有 dividend 欄位時自動補上。"""
+        cols = {row[1] for row in self.conn.execute("PRAGMA table_info(prices)")}
+        if "dividend" not in cols:
+            with self.conn:
+                self.conn.execute("ALTER TABLE prices ADD COLUMN dividend REAL DEFAULT 0")
 
     def close(self) -> None:
         self.conn.close()
@@ -57,17 +66,19 @@ class Storage:
         if df.empty:
             return 0
         now = datetime.now().isoformat(timespec="seconds")
+        if "dividend" not in df:
+            df = df.assign(dividend=0.0)
         rows = [
-            (code, r.date, r.open, r.high, r.low, float(r.close), int(r.volume), source, now)
+            (code, r.date, r.open, r.high, r.low, float(r.close), int(r.volume), float(r.dividend or 0), source, now)
             for r in df[COLUMNS].itertuples(index=False)
         ]
         with self.conn:
             self.conn.executemany(
-                """INSERT INTO prices (code, date, open, high, low, close, volume, source, updated_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """INSERT INTO prices (code, date, open, high, low, close, volume, dividend, source, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                    ON CONFLICT(code, date) DO UPDATE SET
                      open=excluded.open, high=excluded.high, low=excluded.low,
-                     close=excluded.close, volume=excluded.volume,
+                     close=excluded.close, volume=excluded.volume, dividend=excluded.dividend,
                      source=excluded.source, updated_at=excluded.updated_at""",
                 rows,
             )
@@ -75,7 +86,7 @@ class Storage:
 
     def load_prices(self, code: str, limit: int | None = None) -> pd.DataFrame:
         """依日期由舊到新回傳；limit 表示只取最近幾筆。"""
-        sql = "SELECT date, open, high, low, close, volume FROM prices WHERE code = ? ORDER BY date DESC"
+        sql = "SELECT date, open, high, low, close, volume, dividend FROM prices WHERE code = ? ORDER BY date DESC"
         params: tuple = (code,)
         if limit:
             sql += " LIMIT ?"

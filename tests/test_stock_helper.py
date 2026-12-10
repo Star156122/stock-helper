@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from stock_helper import notifier, summarizer  # noqa: E402
 from stock_helper.config import ConfigError, Rules, Stock, load_settings  # noqa: E402
 from stock_helper.fetcher import FetchError, parse_twse_day_all, with_retry  # noqa: E402
-from stock_helper.rules import compute_stat, evaluate, fmt_pct  # noqa: E402
+from stock_helper.rules import compute_stat, evaluate, fmt_pct, reference_price  # noqa: E402
 from stock_helper.storage import Storage  # noqa: E402
 
 RULES = Rules()
@@ -173,6 +173,51 @@ def test_storage_persists_between_runs(tmp_path):
         assert db.count_prices("2330") == 2
 
 
+# ---------- 除息日 ----------
+def test_ex_dividend_uses_reference_price():
+    # 2026-12-10 台積電實例：昨收 2,120、除息 7 元 → 參考價 2,113 進位到 2,115，收 2,110 是 −0.24%（不是 −0.47%）
+    df = make_df([2130, 2120, 2110]).assign(dividend=[0, 0, 7.0])
+    stat = compute_stat(TSMC, df, RULES)
+    assert stat.prev_close == 2115
+    assert stat.pct == -0.24
+    assert stat.dividend == 7.0
+
+
+def test_reference_price_tick_rounding():
+    assert reference_price(2120, 7) == 2115        # 1000 元以上，升降單位 5 元
+    assert reference_price(213.0, 3.0) == 210.0
+    assert reference_price(91.1, 0.36, etf=True) == 90.75  # ETF 50 元以上，單位 0.05
+    assert reference_price(100, 0) == 100
+
+
+def test_ex_dividend_large_payout_not_false_alarm():
+    # 配 5 元讓昨收 100 → 參考價 95；今天收 95 是平盤，不應觸發大跌
+    stock = Stock("2603", "長榮", "TW")
+    df = make_df([100, 100, 95]).assign(dividend=[0, 0, 5.0])
+    stat = compute_stat(stock, df, RULES)
+    assert stat.pct == 0
+    assert evaluate(stock, stat, RULES) == []
+
+
+def test_storage_keeps_dividend_and_migrates_old_db(tmp_path):
+    import sqlite3
+    path = tmp_path / "old.db"
+    conn = sqlite3.connect(path)  # 模擬舊版沒有 dividend 欄位的資料庫
+    conn.execute("CREATE TABLE prices (code TEXT NOT NULL, date TEXT NOT NULL, open REAL, high REAL, low REAL,"
+                 " close REAL NOT NULL, volume INTEGER, source TEXT, updated_at TEXT, PRIMARY KEY (code, date))")
+    conn.commit(); conn.close()
+    with Storage(path) as db:
+        db.upsert_prices("2330", make_df([2120, 2110]).assign(dividend=[0, 7.0]), "test")
+        assert db.load_prices("2330")["dividend"].tolist() == [0, 7.0]
+
+
+def test_summary_mentions_ex_dividend():
+    df = make_df([2130, 2120, 2110]).assign(dividend=[0, 0, 7.0])
+    stat = compute_stat(TSMC, df, RULES)
+    assert summarizer.build_payload([stat], [])["stocks"][0]["ex_dividend"] == 7.0
+    assert "今日除息 7 元" in summarizer.template_summary([stat], [])
+
+
 # ---------- AI 摘要與防護檢查 ----------
 def sample():
     stat = compute_stat(TSMC, make_df([2200, 2210, 2230, 2235, 2240, 2135]), RULES)
@@ -294,3 +339,18 @@ def test_send_splits_more_than_ten_embeds(monkeypatch):
 def test_send_without_webhook_raises():
     with pytest.raises(notifier.NotifyError, match="DISCORD_WEBHOOK_URL"):
         notifier.send(None, content="hi")
+
+
+def test_guard_rejects_wrong_up_down_count():
+    # 實測 Gemini 曾把「2 檔上漲、3 檔下跌」寫成「1 檔上漲、4 檔下跌」
+    stats, _ = sample()  # 只有 1 檔，且是下跌
+    problems = summarizer.check_output("今天共 1 檔上漲、0 檔下跌。• 2330 台積電：收盤 2,135.00", stats)
+    assert any("上漲檔數寫錯" in p for p in problems)
+    assert summarizer.check_output("今天 0 檔上漲、1 檔下跌。• 2330 台積電", stats) == []
+
+
+def test_payload_has_precomputed_overview():
+    stats, alerts = sample()
+    ov = summarizer.build_payload(stats, alerts)["overview"]
+    assert (ov["up_count"], ov["down_count"], ov["flat_count"]) == (0, 1, 0)
+    assert ov["biggest_mover"] == "2330 台積電"

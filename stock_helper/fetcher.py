@@ -18,7 +18,7 @@ from .config import Stock
 
 log = logging.getLogger(__name__)
 
-COLUMNS = ["date", "open", "high", "low", "close", "volume"]
+COLUMNS = ["date", "open", "high", "low", "close", "volume", "dividend"]  # dividend：當天除息的每股現金股利，沒有則為 0
 TWSE_DAY_ALL_URL = "https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL"
 REQUEST_INTERVAL = 1.0  # 多檔抓取時每檔之間的間隔秒數，避免請求過於頻繁
 
@@ -30,7 +30,10 @@ class FetchError(RuntimeError):
 def _normalize_yf(hist: pd.DataFrame) -> pd.DataFrame:
     if hist is None or hist.empty:
         return pd.DataFrame(columns=COLUMNS)
-    df = hist.rename(columns=str.lower)[["open", "high", "low", "close", "volume"]].copy()
+    hist = hist.rename(columns=str.lower)
+    df = hist[["open", "high", "low", "close", "volume"]].copy()
+    # 除息日的漲跌要跟「參考價」比（昨收 − 股利），所以保留當天的現金股利
+    df["dividend"] = hist["dividends"].fillna(0).astype(float).round(4) if "dividends" in hist else 0.0
     # yfinance 的索引帶有時區（Asia/Taipei），只取日期部分
     df.insert(0, "date", [ts.strftime("%Y-%m-%d") for ts in df.index])
     df = df.dropna(subset=["close"])
@@ -76,6 +79,7 @@ def parse_twse_day_all(rows: list[dict], code: str) -> pd.DataFrame:
                     "low": _to_float(row.get("LowestPrice", "")) or close,
                     "close": close,
                     "volume": int(_to_float(row.get("TradeVolume", "0")) or 0),
+                    "dividend": 0.0,  # 證交所這份資料沒有股利資訊
                 }],
                 columns=COLUMNS,
             )

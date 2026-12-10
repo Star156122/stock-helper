@@ -19,12 +19,13 @@ class DailyStat:
     name: str
     date: str
     close: float
-    prev_close: float
+    prev_close: float        # 漲跌比較基準：一般是昨收，除息日是「參考價」
     change: float            # 漲跌（元）
     pct: float               # 漲跌幅（%）
     volume: int              # 成交量（股）
     avg_volume: Optional[float]   # 前 N 日均量；歷史不足時為 None
     volume_ratio: Optional[float]
+    dividend: float = 0.0    # 當天除息的每股現金股利
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -52,13 +53,35 @@ def fmt_price(price: float) -> str:
     return f"{price:,.2f}"
 
 
+def tick_size(price: float, etf: bool = False) -> float:
+    """台股升降單位（股票與 ETF 的級距不同）。"""
+    if etf:
+        return 0.01 if price < 50 else 0.05
+    for limit, tick in ((10, 0.01), (50, 0.05), (100, 0.1), (500, 0.5), (1000, 1.0)):
+        if price < limit:
+            return tick
+    return 5.0
+
+
+def reference_price(prev_close: float, dividend: float, etf: bool = False) -> float:
+    """除息參考價 = 昨收 − 現金股利，再四捨五入到升降單位（與證交所、看盤軟體一致）。"""
+    if not dividend:
+        return prev_close
+    raw = prev_close - dividend
+    tick = tick_size(raw, etf)
+    return round(round(raw / tick + 1e-9) * tick, 2)
+
+
 def compute_stat(stock: Stock, df: pd.DataFrame, rules: Rules) -> Optional[DailyStat]:
     """df 需依日期由舊到新排序；至少要有兩個交易日才能算漲跌。"""
     df = df.dropna(subset=["close"]).sort_values("date").reset_index(drop=True)
     if len(df) < 2:
         return None
     today, prev = df.iloc[-1], df.iloc[-2]
-    close, prev_close = float(today["close"]), float(prev["close"])
+    close = float(today["close"])
+    dividend = float(today.get("dividend", 0) or 0) if "dividend" in df else 0.0
+    # 除息日直接拿昨收比，會把「配掉的股利」誤算成下跌，所以改跟參考價比
+    prev_close = reference_price(float(prev["close"]), dividend, etf=stock.code.startswith("00"))
     change = round(close - prev_close, 4)
     pct = round(change / prev_close * 100, 2) if prev_close else 0.0
 
@@ -73,6 +96,7 @@ def compute_stat(stock: Stock, df: pd.DataFrame, rules: Rules) -> Optional[Daily
         code=stock.code, name=stock.name, date=str(today["date"]),
         close=close, prev_close=prev_close, change=change, pct=pct,
         volume=int(today["volume"]), avg_volume=avg_volume, volume_ratio=volume_ratio,
+        dividend=dividend,
     )
 
 
@@ -85,7 +109,7 @@ def evaluate(stock: Stock, stat: DailyStat, rules: Rules) -> list[Alert]:
         alerts.append(Alert(
             **base, rule="pct_change", direction=1 if up else -1,
             title=f"單日{'大漲' if up else '大跌'} {fmt_pct(stat.pct)}",
-            detail=(f"收盤 {fmt_price(stat.close)}，昨收 {fmt_price(stat.prev_close)}，"
+            detail=(f"收盤 {fmt_price(stat.close)}，{'除息參考價' if stat.dividend else '昨收'} {fmt_price(stat.prev_close)}，"
                     f"{'漲' if up else '跌'} {abs(stat.change):,.2f} 元，超過 ±{rules.pct_change:g}% 門檻"),
         ))
 
