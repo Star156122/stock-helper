@@ -5,3 +5,6 @@ __pycache__/
 .pytest_cache/
 output/
 # data/stock.db 要上傳（GitHub Actions 靠它累積歷史資料）
+
+# Demo 影片與字幕（檔案大，不放進儲存庫）
+demo/
