@@ -1,0 +1,7 @@
+.env
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+output/
+# data/stock.db 要上傳（GitHub Actions 靠它累積歷史資料）

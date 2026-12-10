@@ -1,0 +1,15 @@
+{
+  "stocks": [
+    { "code": "2330", "name": "台積電", "market": "TW", "target_below": 2000 },
+    { "code": "2317", "name": "鴻海", "market": "TW" },
+    { "code": "2454", "name": "聯發科", "market": "TW" },
+    { "code": "0050", "name": "元大台灣50", "market": "TW" },
+    { "code": "2603", "name": "長榮", "market": "TW" }
+  ],
+  "rules": {
+    "pct_change": 3.0,
+    "volume_ratio": 1.5,
+    "volume_window": 5,
+    "chart_days": 30
+  }
+}
