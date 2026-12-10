@@ -41,6 +41,8 @@ def code(text: str, form: bool = False) -> None:
 md("""
 # 📈 股市資訊小幫手｜Colab Demo
 
+[GitHub 原始碼](https://github.com/Star156122/stock-helper)
+
 自動抓取關注的台股資料 → 存成歷史紀錄 → 判斷漲跌幅／到價／爆量 → **用大型語言模型（Gemini / Claude）產生白話收盤摘要** → 推送到 Discord。
 
 **使用方式：** 上方選單「執行階段 → 全部執行」，大約 1～2 分鐘跑完。不需要任何金鑰也能跑：

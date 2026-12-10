@@ -1,5 +1,7 @@
 # 股市資訊小幫手
 
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/Star156122/stock-helper/blob/main/colab_demo.ipynb)
+
 自動抓取關注的台股資料，在漲跌幅、價位或成交量觸發條件時推送提醒到 Discord，收盤後再用 AI（Claude 或 Gemini）把當日數據整理成白話摘要並附上走勢圖。讓上班族、學生不用一直盯盤。
 
 > 本專案只做資訊整理與提醒，**不提供任何投資建議**。報價約有 20 分鐘延遲。
