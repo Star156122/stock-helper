@@ -44,7 +44,7 @@ stock_helper/
   summarizer.py            AI 摘要、Prompt、防護檢查
   chart.py                 走勢圖
   notifier.py              Discord 推送
-tests/test_stock_helper.py 36 個單元測試（不需網路）
+tests/test_stock_helper.py 45 個單元測試（不需網路）
 .github/workflows/stock-helper.yml  排程
 ```
 
